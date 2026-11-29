@@ -1,0 +1,325 @@
+"""noteful2pdf - convert Noteful (.noteful) notebook files to PDF.
+
+Usage:
+    python noteful2pdf.py notebook.noteful [more.noteful ...] [-o output.pdf]
+
+Requires:  pip install pymupdf
+
+Format summary (reverse-engineered, see README.md for details):
+  * File trailer: aabbccde | u64 index offset | u32 index length
+  * Index (TLV): key -> (offset, length) table. Keys:
+        d:<id>  document record (page list)
+        n:<id>  notebook header
+        <uuid>  embedded PDF, thumbnail or the annotations of one page
+  * TLV record: u16 tag, u16 type. Type bits: 0x800 = trailing 8-byte
+    timestamp, 0x400 = array (u32 count). Base types: 1 bool, 2 int64,
+    3 float, 4/0x20 double, 0x11 u16, 0x12/0x14 u32, 0x21 2 x double,
+    5 string, 6 binary, 7 nested record, 0x13 binary with u64 length.
+  * Page annotations: tag 2 = pen strokes (binary), tag 5 = shapes.
+"""
+import argparse
+import math
+import struct
+import sys
+from pathlib import Path
+
+try:
+    import pymupdf
+except ImportError:  # older PyMuPDF versions
+    import fitz as pymupdf
+
+__version__ = '0.1.0'
+
+MAGIC = b'\xaa\xbb\xcc\xde'
+FIX = {1: 1, 2: 8, 3: 4, 4: 8, 0x11: 2, 0x12: 4, 0x14: 4, 0x20: 8, 0x21: 16, 0x22: 32}
+
+# Pen width multiplier (Noteful width -> page units). Calibrated against the
+# thumbnail Noteful stores inside the file.
+WIDTH_SCALE = 2.0
+# Noteful page units -> PDF points (1091.42 x 1543.52 page == A4 595.32 x 841.92)
+DEFAULT_PAGE_SCALE = 6 / 11
+
+
+# --------------------------------------------------------------------------
+# TLV parser
+# --------------------------------------------------------------------------
+class Rec(dict):
+    """tag -> value. If a tag repeats, the first value is kept."""
+
+
+def _scalar(base, raw):
+    if base == 1:
+        return raw[0]
+    if base == 2:
+        return struct.unpack('>q', raw)[0]
+    if base == 3:
+        return struct.unpack('>f', raw)[0]
+    if base in (4, 0x20):
+        return struct.unpack('>d', raw)[0]
+    if base == 0x11:
+        return struct.unpack('>H', raw)[0]
+    if base in (0x12, 0x14):
+        return struct.unpack('>I', raw)[0]
+    if base in (0x21, 0x22):
+        return struct.unpack('>%dd' % (len(raw) // 8), raw)
+    return raw
+
+
+def parse_tlv(d, a, b):
+    rec = Rec()
+    p = a
+    while p + 4 <= b:
+        tag, typ = struct.unpack('>HH', d[p:p+4])
+        base, has_ts, is_arr = typ & 0xff, bool(typ & 0x800), bool(typ & 0x400)
+        p += 4
+        if is_arr:
+            cnt = struct.unpack('>I', d[p:p+4])[0]
+            p += 4
+            if base in (5, 6, 7):
+                val = []
+                for _ in range(cnt):
+                    n = struct.unpack('>I', d[p:p+4])[0]
+                    q = p + 4
+                    p = q + n
+                    if base == 5:
+                        val.append(d[q:p].decode('utf-8', 'replace'))
+                    elif base == 6:
+                        val.append(d[q:p])
+                    else:
+                        val.append(parse_tlv(d, q, p))
+            elif base in FIX:
+                sz = FIX[base]
+                val = [_scalar(base, d[p+i*sz:p+(i+1)*sz]) for i in range(cnt)]
+                p += sz * cnt
+            else:
+                raise ValueError(f'unknown array type {typ:#x} at {p:#x}')
+        elif base in FIX:
+            val = _scalar(base, d[p:p+FIX[base]])
+            p += FIX[base]
+        elif base in (5, 6, 7):
+            n = struct.unpack('>I', d[p:p+4])[0]
+            q = p + 4
+            p = q + n
+            if base == 5:
+                val = d[q:p].decode('utf-8', 'replace')
+            elif base == 6:
+                val = (q, p)  # binary: (start, end) offsets
+            else:
+                val = parse_tlv(d, q, p)
+        elif base == 0x13:
+            n = struct.unpack('>Q', d[p:p+8])[0]
+            val = (p + 8, p + 8 + n)
+            p += 8 + n
+        else:
+            raise ValueError(f'unknown type {typ:#x} at {p-4:#x}')
+        if has_ts:
+            p += 8
+        rec.setdefault(tag, val)
+    return rec
+
+
+# --------------------------------------------------------------------------
+# Noteful structures
+# --------------------------------------------------------------------------
+def read_index(d):
+    if d[:4] != MAGIC or d[-16:-12] != MAGIC:
+        raise ValueError('this does not look like a .noteful file')
+    off, ln = struct.unpack('>QI', d[-12:])
+    idx = parse_tlv(d, off, off + ln)
+    keys, offs, lens = idx[10], idx[11], idx[12]
+    return {k: (o, o + n) for k, o, n in zip(keys, offs, lens)}
+
+
+def parse_strokes(d, a, b):
+    """Pen strokes: f1 02 = color record, f1 01 = stroke record."""
+    strokes = []
+    color = (0, 0, 0, 1)
+    p = a
+    while p + 2 <= b:
+        m = d[p:p+2]
+        if m == b'\xf1\x02':
+            color = struct.unpack('>4d', d[p+2:p+34])
+            p += 44
+        elif m == b'\xf1\x01':
+            width = struct.unpack('>d', d[p+40:p+48])[0]
+            n = struct.unpack('>I', d[p+52:p+56])[0]
+            q = p + 56
+            pts = []
+            if n <= 4:  # raw: n x (x, y, pressure) float32
+                for i in range(n):
+                    pts.append(struct.unpack('>3f', d[q+12*i:q+12*i+12]))
+                p = q + 12 * n
+            else:  # packed: bounding box + 16-bit normalized points
+                bx, bw, by, bh, p0, pr = struct.unpack('>6f', d[q:q+24])
+                q += 24
+                for i in range(n):
+                    u, v, w = struct.unpack('>3H', d[q+6*i:q+6*i+6])
+                    pts.append((bx + bw * u / 65535, by + bh * v / 65535, p0 + pr * w / 65535))
+                p = q + 6 * n
+            strokes.append({'color': color, 'width': width, 'points': pts})
+        else:
+            print(f'  warning: unrecognized stroke data at {p:#x}, rest of page skipped', file=sys.stderr)
+            break
+    return strokes
+
+
+def parse_shapes(rec):
+    shapes = []
+    cont = rec.get(5)
+    if not isinstance(cont, Rec):
+        return shapes
+    for item in cont.get(0, []):
+        try:
+            # frame: center x, center y, width, height, rotation (radians)
+            cx, cy, fw, fh, rot = (list(item[2][1]) + [0.0] * 5)[:5]
+            body = item[6]
+            kind = body.get(1)
+            style = body.get(7, Rec())
+            col = style.get(7, Rec()).get(0, [0, 0, 0, 1])
+            width = style.get(2, 1.0)
+            geom = body.get(13, Rec()).get(1, [])
+            pts = [(geom[i], geom[i+1]) for i in range(0, len(geom) - 1, 2)]
+            closed = False
+            if not pts:
+                # kind 3 = rectangle; other kinds without geometry fall back to their frame
+                if kind != 3:
+                    print(f'  warning: unknown shape kind {kind}, drawn as a rectangle', file=sys.stderr)
+                pts = [(0, 0), (fw, 0), (fw, fh), (0, fh)]
+                closed = True
+            pts = [(x - fw / 2, y - fh / 2) for x, y in pts]
+            if rot:
+                c, s = math.cos(rot), math.sin(rot)
+                pts = [(x * c - y * s, x * s + y * c) for x, y in pts]
+            pts = [(cx + x, cy + y) for x, y in pts]
+            if len(pts) >= 2:
+                shapes.append({'color': tuple(col), 'width': width, 'points': pts,
+                               'closed': closed, 'kind': kind})
+        except (KeyError, IndexError, TypeError):
+            print('  warning: could not read a shape, skipped', file=sys.stderr)
+    return shapes
+
+
+def load_notebook(path):
+    d = Path(path).read_bytes()
+    index = read_index(d)
+    doc_key = next(k for k in index if k.startswith('d:'))
+    a, b = index[doc_key]
+    docrec = parse_tlv(d, a, b)
+    pages = []
+    for pg in docrec[2][0]:
+        info = pg.get(4, Rec())
+        ann_key = pg.get(2, Rec()).get(0, '')
+        strokes, shapes = [], []
+        if ann_key and ann_key in index:
+            aa, ab = index[ann_key]
+            ann = parse_tlv(d, aa, ab)
+            if 2 in ann:
+                strokes = parse_strokes(d, *ann[2])
+            shapes = parse_shapes(ann)
+            extra = set(ann) - {1, 2, 3, 4, 5}
+            if extra:
+                print(f'  note: page has unsupported object types (tags {sorted(extra)})', file=sys.stderr)
+        pdf_key = info.get(4, '')
+        pages.append({
+            'size': info.get(1, (1091.42, 1543.52)),
+            'pdf': d[index[pdf_key][0]:index[pdf_key][1]] if pdf_key in index else None,
+            'pdf_key': pdf_key,
+            'pdf_page': info.get(3, 0),
+            'strokes': strokes,
+            'shapes': shapes,
+        })
+    return pages
+
+
+# --------------------------------------------------------------------------
+# Rendering
+# --------------------------------------------------------------------------
+def draw_stroke(page, pts, color, width, k, opacity):
+    pts = [(x * k, y * k, pr) for x, y, pr in pts]
+    rgb = tuple(max(0.0, min(1.0, c)) for c in color[:3])
+    if len(pts) == 1:
+        pts = pts * 2
+    sh = page.new_shape()
+    if opacity < 1:  # translucent ink: one piece, constant width
+        sh.draw_polyline([(x, y) for x, y, _ in pts])
+        sh.finish(color=rgb, width=width * k, lineCap=1, lineJoin=1, closePath=False,
+                  stroke_opacity=opacity)
+        sh.commit()
+        return
+    # Midpoint smoothing + pressure-dependent width:
+    # p0 -> m01 straight, m(i-1,i) -> m(i,i+1) curve (control p_i), m(n-2,n-1) -> p_last straight
+    def wid(pr):
+        return width * k * max(0.15, pr)
+
+    n = len(pts)
+    mids = [((pts[i][0] + pts[i+1][0]) / 2, (pts[i][1] + pts[i+1][1]) / 2) for i in range(n - 1)]
+    pieces = [('l', pts[0][:2], mids[0], pts[0][2])]
+    for i in range(1, n - 1):
+        pieces.append(('c', mids[i-1], pts[i][:2], mids[i], pts[i][2]))
+    pieces.append(('l', mids[-1], pts[-1][:2], pts[-1][2]))
+    for pc in pieces:
+        if pc[0] == 'l':
+            sh.draw_line(pc[1], pc[2])
+        else:
+            sh.draw_curve(pc[1], pc[2], pc[3])
+        sh.finish(color=rgb, width=wid(pc[-1]), lineCap=1, lineJoin=1, closePath=False)
+    sh.commit()
+
+
+def convert(path, out_path):
+    pages = load_notebook(path)
+    out = pymupdf.open()
+    sources = {}
+    for i, pg in enumerate(pages):
+        pw, ph = pg['size']
+        if pg['pdf'] is not None:
+            src = sources.get(pg['pdf_key'])
+            if src is None:
+                src = sources[pg['pdf_key']] = pymupdf.open(stream=pg['pdf'], filetype='pdf')
+            out.insert_pdf(src, from_page=pg['pdf_page'], to_page=pg['pdf_page'])
+            page = out[-1]
+        else:
+            page = out.new_page(width=pw * DEFAULT_PAGE_SCALE, height=ph * DEFAULT_PAGE_SCALE)
+        k = page.rect.width / pw
+        for s in pg['strokes']:
+            opacity = s['color'][3] if len(s['color']) > 3 else 1.0
+            draw_stroke(page, s['points'], s['color'], s['width'] * WIDTH_SCALE, k, opacity)
+        for s in pg['shapes']:
+            sh = page.new_shape()
+            pts = [(x * k, y * k) for x, y in s['points']]
+            sh.draw_polyline(pts + [pts[0]] if s['closed'] else pts)
+            sh.finish(color=tuple(s['color'][:3]), width=s['width'] * k, lineCap=1, lineJoin=1,
+                      closePath=s['closed'])
+            sh.commit()
+        print(f'  page {i+1}: {len(pg["strokes"])} strokes, {len(pg["shapes"])} shapes')
+    out.save(out_path, garbage=3, deflate=True)
+    print(f'-> {out_path}')
+
+
+def main():
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding='utf-8', errors='replace')
+        except AttributeError:
+            pass
+    ap = argparse.ArgumentParser(description='Convert Noteful (.noteful) notebooks to PDF.')
+    ap.add_argument('files', nargs='+', help='.noteful file(s) to convert')
+    ap.add_argument('-o', '--output', help='output PDF path (only with a single input file)')
+    ap.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
+    args = ap.parse_args()
+    if args.output and len(args.files) > 1:
+        ap.error('-o/--output can only be used with a single input file')
+    failed = 0
+    for f in args.files:
+        out = args.output or str(Path(f).with_suffix('.pdf'))
+        print(f)
+        try:
+            convert(f, out)
+        except Exception as e:  # keep going with the remaining files
+            failed += 1
+            print(f'  error: {e}', file=sys.stderr)
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == '__main__':
+    main()

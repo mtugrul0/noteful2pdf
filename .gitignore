@@ -1,0 +1,9 @@
+# Personal notebooks and generated output: never commit these
+*.noteful
+*.pdf
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
