@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "noteful2pdf"
+version = "0.1.0"
+description = "Convert Noteful (.noteful) notebook backups to PDF on your computer, no iPad needed"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+dependencies = ["pymupdf>=1.23"]
+keywords = ["noteful", "pdf", "converter", "ipad", "handwriting"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+]
+
+[project.urls]
+Homepage = "https://github.com/mtugrul0/noteful2pdf"
+
+[project.scripts]
+noteful2pdf = "noteful2pdf:main"
+
+[tool.setuptools]
+py-modules = ["noteful2pdf"]

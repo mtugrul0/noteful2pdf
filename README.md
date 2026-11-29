@@ -15,20 +15,36 @@ document pages, with your handwriting and shapes drawn on top.
 - Draws **handwritten pen strokes** with their colors and pressure-based line width, smoothed
 - Draws **shapes** (straight lines, rectangles, including rotated ones)
 - Uses the **page order from the notebook**, even when pages were reordered in Noteful
-- Converts several files at once; Windows users can simply drag and drop files onto a `.bat`
+- Works on **Linux, macOS and Windows** as a `noteful2pdf` terminal command
+- Converts several files at once; Windows users can also drag and drop files onto a `.bat`
 - Runs entirely offline: your notes never leave your computer
 
 ## Installation
 
-You need [Python 3.9+](https://www.python.org/downloads/).
+You need [Python 3.9+](https://www.python.org/downloads/). The only dependency,
+[PyMuPDF](https://pymupdf.readthedocs.io/), is installed automatically.
+
+### As a command (Linux, macOS, Windows)
+
+Install it once with [pipx](https://pipx.pypa.io/). You then get a `noteful2pdf` command in every terminal:
+
+```bash
+pipx install git+https://github.com/mtugrul0/noteful2pdf.git
+```
+
+On Debian/Ubuntu, get pipx with `sudo apt install pipx && pipx ensurepath` (then open a new terminal).
+Plain `pip install git+https://github.com/mtugrul0/noteful2pdf.git` inside a virtual environment works too.
+
+To update later: `pipx upgrade noteful2pdf`. To remove: `pipx uninstall noteful2pdf`.
+
+### Without installing
 
 ```bash
 git clone https://github.com/mtugrul0/noteful2pdf.git
 cd noteful2pdf
 pip install -r requirements.txt
+python3 noteful2pdf.py "My Notebook.noteful"
 ```
-
-(The only dependency is [PyMuPDF](https://pymupdf.readthedocs.io/).)
 
 ## Usage
 
@@ -36,20 +52,24 @@ pip install -r requirements.txt
 2. Convert it:
 
 ```bash
-python noteful2pdf.py "My Notebook.noteful"
+noteful2pdf "My Notebook.noteful"
 ```
 
 This writes `My Notebook.pdf` next to the input file.
 
 ```bash
 # choose the output name
-python noteful2pdf.py "My Notebook.noteful" -o notes.pdf
+noteful2pdf "My Notebook.noteful" -o notes.pdf
 
 # convert many notebooks at once
-python noteful2pdf.py *.noteful
+noteful2pdf ~/Downloads/*.noteful
+
+# help
+noteful2pdf --help
 ```
 
-On Windows you can also use `py` instead of `python`, or **drag and drop** one or more `.noteful`
+If you didn't install it as a command, run `python3 noteful2pdf.py` instead of `noteful2pdf`
+(`py noteful2pdf.py` on Windows). On Windows you can also **drag and drop** one or more `.noteful`
 files onto `noteful2pdf.bat`.
 
 ## What is supported
@@ -113,17 +133,19 @@ original `.noteful` files.
 yedek dosyasından notlarınızı geri alabilirsiniz. Orijinal PDF sayfaları korunur. El yazısı notlar
 (renk ve kalem basıncıyla) ve şekiller üzerine çizilir.
 
-**Kurulum:** [Python](https://www.python.org/downloads/) kurun, sonra:
+**Kurulum (Linux, macOS, Windows):** [Python](https://www.python.org/downloads/) ve
+[pipx](https://pipx.pypa.io/) kurun (Ubuntu'da: `sudo apt install pipx && pipx ensurepath`), sonra:
 
 ```bash
-pip install -r requirements.txt
+pipx install git+https://github.com/mtugrul0/noteful2pdf.git
 ```
 
 **Kullanım:**
 
 ```bash
-python noteful2pdf.py "Defterim.noteful"
+noteful2pdf "Defterim.noteful"
 ```
 
-Windows'ta `.noteful` dosyalarını `noteful2pdf.bat` dosyasının üzerine sürükleyip bırakmanız da yeterli.
+Kurmadan kullanmak isterseniz depoyu indirip `pip install -r requirements.txt` ve ardından
+`python3 noteful2pdf.py "Defterim.noteful"` çalıştırın. Windows'ta `.noteful` dosyalarını `noteful2pdf.bat` dosyasının üzerine sürükleyip bırakmanız da yeterli.
 PDF, aynı klasörde oluşur. Metin kutuları ve eklenen resimler henüz desteklenmiyor.

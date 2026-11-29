@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """noteful2pdf - convert Noteful (.noteful) notebook files to PDF.
 
 Usage:
