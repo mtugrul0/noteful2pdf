@@ -2,7 +2,8 @@
 """noteful2pdf - convert Noteful (.noteful) notebook files to PDF.
 
 Usage:
-    python noteful2pdf.py notebook.noteful [more.noteful ...] [-o output.pdf]
+    python noteful2pdf.py notebook.noteful [-o output.pdf]
+    python noteful2pdf.py notebook.noteful backup.zip ... [-d output-folder]
 
 Requires:  pip install pymupdf
 
@@ -20,8 +21,12 @@ Format summary (reverse-engineered, see README.md for details):
 """
 import argparse
 import math
+import os
+import re
 import struct
 import sys
+import zipfile
+from functools import partial
 from pathlib import Path
 
 try:
@@ -29,7 +34,7 @@ try:
 except ImportError:  # older PyMuPDF versions
     import fitz as pymupdf
 
-__version__ = '0.1.0'
+__version__ = '0.2.0'
 
 MAGIC = b'\xaa\xbb\xcc\xde'
 FIX = {1: 1, 2: 8, 3: 4, 4: 8, 0x11: 2, 0x12: 4, 0x14: 4, 0x20: 8, 0x21: 16, 0x22: 32}
@@ -200,8 +205,7 @@ def parse_shapes(rec):
     return shapes
 
 
-def load_notebook(path):
-    d = Path(path).read_bytes()
+def load_notebook(d):
     index = read_index(d)
     doc_key = next(k for k in index if k.startswith('d:'))
     a, b = index[doc_key]
@@ -267,8 +271,9 @@ def draw_stroke(page, pts, color, width, k, opacity):
     sh.commit()
 
 
-def convert(path, out_path):
-    pages = load_notebook(path)
+def convert(data, out_path):
+    """Convert the bytes of a .noteful file to a PDF at out_path."""
+    pages = load_notebook(data)
     out = pymupdf.open()
     sources = {}
     for i, pg in enumerate(pages):
@@ -297,6 +302,56 @@ def convert(path, out_path):
     print(f'-> {out_path}')
 
 
+# --------------------------------------------------------------------------
+# Command line
+# --------------------------------------------------------------------------
+def zip_member_path(info):
+    """Safe relative path for a zip member (never escapes the output folder)."""
+    name = info.filename
+    if not info.flag_bits & 0x800:  # name not marked as UTF-8, but it often is
+        try:
+            name = name.encode('cp437').decode('utf-8')
+        except UnicodeError:
+            pass
+    parts = [re.sub(r'[<>:"|?*\x00-\x1f]', '_', p).rstrip('. ')
+             for p in re.split(r'[\\/]', name)]
+    return Path(*[p for p in parts if p])
+
+
+def find_notebooks(path, out_dir=None):
+    """Yield (label, read function, output path) for a .noteful or .zip file."""
+    path = Path(path)
+    if path.suffix.lower() != '.zip':
+        yield str(path), path.read_bytes, (out_dir or path.parent) / (path.stem + '.pdf')
+        return
+    base = out_dir or path.with_suffix('')
+    with zipfile.ZipFile(path) as z:
+        found = False
+        for info in z.infolist():
+            rel = zip_member_path(info)
+            if (info.is_dir() or rel.suffix.lower() != '.noteful'
+                    or rel.name.startswith('._')):  # ._* = macOS metadata
+                continue
+            found = True
+            yield f'{path} > {rel}', partial(z.read, info), base / rel.with_suffix('.pdf')
+    if not found:
+        raise ValueError('no .noteful files in this zip')
+
+
+def unique_path(path, used):
+    """Avoid two notebooks of the same run overwriting each other."""
+    candidate, n = path, 2
+    while str(candidate).lower() in used:
+        candidate = path.with_name(f'{path.stem} ({n}){path.suffix}')
+        n += 1
+    used.add(str(candidate).lower())
+    return candidate
+
+
+def ask_path(prompt):
+    return input(prompt).strip().strip('"').strip()
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -304,21 +359,52 @@ def main():
         except AttributeError:
             pass
     ap = argparse.ArgumentParser(description='Convert Noteful (.noteful) notebooks to PDF.')
-    ap.add_argument('files', nargs='+', help='.noteful file(s) to convert')
-    ap.add_argument('-o', '--output', help='output PDF path (only with a single input file)')
+    ap.add_argument('files', nargs='*', metavar='file',
+                    help='.noteful file(s), or .zip file(s) containing them')
+    where = ap.add_mutually_exclusive_group()
+    where.add_argument('-o', '--output',
+                       help='output PDF path (only with a single .noteful file)')
+    where.add_argument('-d', '--output-dir', metavar='DIR',
+                       help='folder for the PDFs, created if needed (default: next to each '
+                            '.noteful file; for a zip, a folder named after it)')
+    where.add_argument('--ask', action='store_true',
+                       help='ask where to save, and open that folder when done (Windows)')
     ap.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     args = ap.parse_args()
-    if args.output and len(args.files) > 1:
-        ap.error('-o/--output can only be used with a single input file')
-    failed = 0
-    for f in args.files:
-        out = args.output or str(Path(f).with_suffix('.pdf'))
-        print(f)
+    files, out_dir = args.files, args.output_dir
+    if args.ask:
+        if not files:
+            name = ask_path('Drag a .noteful or .zip file here and press Enter: ')
+            files = [name] if name else []
+        if files:
+            out_dir = ask_path('Save PDFs to which folder? (Enter = next to the input file): ')
+    if not files:
+        ap.error('no input files')
+    if args.output and (len(files) > 1 or files[0].lower().endswith('.zip')):
+        ap.error('-o/--output needs a single .noteful file; use -d/--output-dir instead')
+    out_dir = Path(out_dir).expanduser().resolve() if out_dir else None
+
+    failed, used, folders = 0, set(), []
+    for f in files:
         try:
-            convert(f, out)
-        except Exception as e:  # keep going with the remaining files
+            for label, read, out in find_notebooks(f, out_dir):
+                print(label)
+                try:
+                    out = Path(args.output) if args.output else unique_path(out, used)
+                    out = out.resolve()
+                    data = read()
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    convert(data, out)
+                    folders.append(out.parent)
+                except Exception as e:  # keep going with the remaining notebooks
+                    failed += 1
+                    print(f'  error: {e}', file=sys.stderr)
+        except Exception as e:  # unreadable zip: keep going with the remaining files
             failed += 1
-            print(f'  error: {e}', file=sys.stderr)
+            print(f'{f}\n  error: {e}', file=sys.stderr)
+    print(f'\n{len(folders)} converted, {failed} failed')
+    if args.ask and folders and hasattr(os, 'startfile'):
+        os.startfile(out_dir or folders[0])
     sys.exit(1 if failed else 0)
 
 

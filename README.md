@@ -16,6 +16,7 @@ document pages, with your handwriting and shapes drawn on top.
 - Draws **shapes** (straight lines, rectangles, including rotated ones)
 - Uses the **page order from the notebook**, even when pages were reordered in Noteful
 - Works on **Linux, macOS and Windows** as a `noteful2pdf` terminal command
+- Reads notebooks straight from a **`.zip`**, no need to extract it first
 - Converts several files at once; Windows users can also drag and drop files onto a `.bat`
 - Runs entirely offline: your notes never leave your computer
 
@@ -48,29 +49,52 @@ python3 noteful2pdf.py "My Notebook.noteful"
 
 ## Usage
 
-1. Download the `.noteful` file from your Google Drive / iCloud / Dropbox backup folder.
-2. Convert it:
+First download your backup (`.noteful`, or a `.zip` containing `.noteful` files) from Google Drive,
+iCloud or Dropbox. A zip does not need to be extracted.
+
+### Windows: drag and drop
+
+This uses the downloaded repository; do the [Without installing](#without-installing) steps once
+(on Windows, `py -m pip install -r requirements.txt`).
+
+1. Drop one or more `.noteful` or `.zip` files onto `noteful2pdf.bat`.
+2. It asks where to save the PDFs. Type a folder path or drag a folder into the window, or just press
+   Enter for the default location.
+3. The folder with your PDFs opens when it is done.
+
+### Terminal
 
 ```bash
+# one notebook
 noteful2pdf "My Notebook.noteful"
-```
 
-This writes `My Notebook.pdf` next to the input file.
+# every notebook in a zip
+noteful2pdf backup.zip
 
-```bash
-# choose the output name
+# choose the output folder (created if needed)
+noteful2pdf backup.zip -d "My PDFs"
+
+# choose the output file name (single .noteful only)
 noteful2pdf "My Notebook.noteful" -o notes.pdf
 
-# convert many notebooks at once
-noteful2pdf ~/Downloads/*.noteful
+# several files at once
+noteful2pdf first.noteful second.noteful backup.zip
 
 # help
 noteful2pdf --help
 ```
 
 If you didn't install it as a command, run `python3 noteful2pdf.py` instead of `noteful2pdf`
-(`py noteful2pdf.py` on Windows). On Windows you can also **drag and drop** one or more `.noteful`
-files onto `noteful2pdf.bat`.
+(`py noteful2pdf.py` on Windows).
+
+### Where do the PDFs go?
+
+| Input                 | Default location |
+| --------------------- | ---------------- |
+| `My Notebook.noteful` | `My Notebook.pdf` in the same folder |
+| `backup.zip`          | a `backup` folder next to the zip, keeping the zip's subfolders |
+
+The full path of each PDF is printed as `-> ...`. An existing PDF with the same name is overwritten.
 
 ## What is supported
 
@@ -133,19 +157,55 @@ original `.noteful` files.
 yedek dosyasından notlarınızı geri alabilirsiniz. Orijinal PDF sayfaları korunur. El yazısı notlar
 (renk ve kalem basıncıyla) ve şekiller üzerine çizilir.
 
-**Kurulum (Linux, macOS, Windows):** [Python](https://www.python.org/downloads/) ve
-[pipx](https://pipx.pypa.io/) kurun (Ubuntu'da: `sudo apt install pipx && pipx ensurepath`), sonra:
+Metin kutuları ve eklenen resimler henüz desteklenmiyor.
+
+### Windows'ta kullanım (sürükle bırak)
+
+**Bir kez yapılacak hazırlık:** [Python](https://www.python.org/downloads/) kurun, bu depoyu indirin
+(Code > Download ZIP) ve klasöre çıkarın. O klasörde terminal açıp şunu çalıştırın:
+
+```powershell
+py -m pip install -r requirements.txt
+```
+
+**Her seferinde:**
+
+1. Drive/iCloud/Dropbox'tan `.noteful` dosyasını veya içinde `.noteful` olan `.zip`'i indirin.
+   Zip'i açmanıza gerek yok.
+2. Dosyayı `noteful2pdf.bat` üzerine sürükleyip bırakın. Birden fazla dosya da olur.
+3. "Save PDFs to which folder?" sorusuna klasör yolunu yazın ya da klasörü pencereye sürükleyin.
+   Varsayılan yer için sadece Enter'a basın.
+4. Bitince PDF'lerin olduğu klasör açılır.
+
+### Terminalden kullanım (Linux, macOS, Windows)
+
+[pipx](https://pipx.pypa.io/) ile bir kez kurun (Ubuntu'da önce `sudo apt install pipx && pipx ensurepath`):
 
 ```bash
 pipx install git+https://github.com/mtugrul0/noteful2pdf.git
 ```
 
-**Kullanım:**
-
 ```bash
+# tek defter
 noteful2pdf "Defterim.noteful"
+
+# zip'in içindeki bütün defterler
+noteful2pdf yedek.zip
+
+# çıktı klasörünü seçmek (yoksa oluşturulur)
+noteful2pdf yedek.zip -d "Notlarım"
+
+# PDF'in adını seçmek (yalnızca tek .noteful için)
+noteful2pdf "Defterim.noteful" -o notlar.pdf
 ```
 
-Kurmadan kullanmak isterseniz depoyu indirip `pip install -r requirements.txt` ve ardından
-`python3 noteful2pdf.py "Defterim.noteful"` çalıştırın. Windows'ta `.noteful` dosyalarını `noteful2pdf.bat` dosyasının üzerine sürükleyip bırakmanız da yeterli.
-PDF, aynı klasörde oluşur. Metin kutuları ve eklenen resimler henüz desteklenmiyor.
+Komut olarak kurmadıysanız `noteful2pdf` yerine `python3 noteful2pdf.py` (Windows'ta `py noteful2pdf.py`) yazın.
+
+### PDF nereye çıkar?
+
+| Verdiğiniz dosya    | Varsayılan yer |
+| ------------------- | -------------- |
+| `Defterim.noteful`  | aynı klasörde `Defterim.pdf` |
+| `yedek.zip`         | zip'in yanında `yedek` klasörü; zip'teki alt klasörler korunur |
+
+Her PDF'in tam yolu ekranda `-> ...` satırında yazar. Aynı adlı bir PDF varsa üzerine yazılır.
