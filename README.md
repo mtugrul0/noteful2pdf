@@ -106,7 +106,8 @@ The full path of each PDF is printed as `-> ...`. An existing PDF with the same 
 | Blank pages without a PDF background | ✅ (rendered as blank A4-sized pages) |
 | Text boxes                      | ❌ not yet |
 | Inserted images / stickers      | ❌ not yet |
-| Highlighter, other shape kinds  | ⚠️ untested |
+| Highlighter                     | ✅ |
+| Other shape kinds               | ⚠️ untested |
 
 When a notebook contains something the converter doesn't understand, it prints a warning and keeps
 going, so you still get a PDF with everything else.
@@ -128,13 +129,14 @@ output was checked against the page thumbnail that Noteful stores inside the fil
 - Pen strokes are stored in a compact binary stream. A `f1 02` record sets the color (RGBA doubles), and each
   `f1 01` record is a stroke: base width, point count, then either raw `(x, y, pressure)` floats
   (≤ 4 points) or a bounding box plus 16-bit normalized points.
+  The `u16` after the color is the tool: `1` is the highlighter, whose points are only `(x, y)`.
 - Shapes are TLV records with a frame (center, size, rotation), style (color, width) and geometry.
 
 See the docstring and comments in [`noteful2pdf.py`](noteful2pdf.py) for the details.
 
 ## Contributing
 
-Notebooks with other content (text boxes, images, highlighter, other shapes) will probably need small
+Notebooks with other content (text boxes, images, other shapes) will probably need small
 additions. Issues and pull requests are welcome. Please **don't attach personal notebooks**
 to a public issue. Describe what is on the page, or share a small test notebook made just for that purpose.
 

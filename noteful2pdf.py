@@ -44,6 +44,8 @@ FIX = {1: 1, 2: 8, 3: 4, 4: 8, 0x11: 2, 0x12: 4, 0x14: 4, 0x20: 8, 0x21: 16, 0x2
 WIDTH_SCALE = 2.0
 # Noteful page units -> PDF points (1091.42 x 1543.52 page == A4 595.32 x 841.92)
 DEFAULT_PAGE_SCALE = 6 / 11
+# The file stores highlighter colors as opaque, so the translucency is ours.
+HIGHLIGHT_OPACITY = 0.4
 
 
 # --------------------------------------------------------------------------
@@ -137,32 +139,41 @@ def read_index(d):
 
 
 def parse_strokes(d, a, b):
-    """Pen strokes: f1 02 = color record, f1 01 = stroke record."""
+    """Ink: f1 02 = color + tool record, f1 01 = stroke record.
+
+    Tool 1 is the highlighter. Its points are (x, y), without pressure.
+    """
     strokes = []
     color = (0, 0, 0, 1)
+    highlighter = False
     p = a
     while p + 2 <= b:
         m = d[p:p+2]
         if m == b'\xf1\x02':
             color = struct.unpack('>4d', d[p+2:p+34])
+            highlighter = struct.unpack('>H', d[p+34:p+36])[0] == 1
             p += 44
         elif m == b'\xf1\x01':
             width = struct.unpack('>d', d[p+40:p+48])[0]
             n = struct.unpack('>I', d[p+52:p+56])[0]
             q = p + 56
             pts = []
-            if n <= 4:  # raw: n x (x, y, pressure) float32
+            dim = 2 if highlighter else 3  # values per point: x, y[, pressure]
+            if n <= 4:  # raw float32 values
                 for i in range(n):
-                    pts.append(struct.unpack('>3f', d[q+12*i:q+12*i+12]))
-                p = q + 12 * n
-            else:  # packed: bounding box + 16-bit normalized points
-                bx, bw, by, bh, p0, pr = struct.unpack('>6f', d[q:q+24])
-                q += 24
+                    pts.append(struct.unpack_from(f'>{dim}f', d, q + 4 * dim * i))
+                p = q + 4 * dim * n
+            else:  # packed: (min, range) per value + 16-bit normalized points
+                box = struct.unpack_from(f'>{2 * dim}f', d, q)
+                q += 8 * dim
                 for i in range(n):
-                    u, v, w = struct.unpack('>3H', d[q+6*i:q+6*i+6])
-                    pts.append((bx + bw * u / 65535, by + bh * v / 65535, p0 + pr * w / 65535))
-                p = q + 6 * n
-            strokes.append({'color': color, 'width': width, 'points': pts})
+                    raw = struct.unpack_from(f'>{dim}H', d, q + 2 * dim * i)
+                    pts.append(tuple(box[2*j] + box[2*j+1] * v / 65535 for j, v in enumerate(raw)))
+                p = q + 2 * dim * n
+            if highlighter:
+                pts = [(x, y, 1.0) for x, y in pts]
+            strokes.append({'color': color, 'width': width, 'points': pts,
+                            'highlighter': highlighter})
         else:
             print(f'  warning: unrecognized stroke data at {p:#x}, rest of page skipped', file=sys.stderr)
             break
@@ -239,6 +250,41 @@ def load_notebook(d):
 # --------------------------------------------------------------------------
 # Rendering
 # --------------------------------------------------------------------------
+def set_multiply(page, opacity):
+    """Make the graphics state PyMuPDF created for this stroke opacity use Multiply."""
+    doc, xref, path = page.parent, page.xref, ''
+    for key in ('Resources', 'ExtGState'):  # either may be an indirect object
+        path = f'{path}/{key}' if path else key
+        kind, value = doc.xref_get_key(xref, path)
+        if kind == 'xref':
+            xref, path = int(value.split()[0]), ''
+    name = f'fitzca{round(opacity * 100):02d}99'
+    path = f'{path}/{name}' if path else name
+    kind, value = doc.xref_get_key(xref, path)
+    if kind == 'xref':
+        xref, path = int(value.split()[0]), ''
+    elif kind != 'dict':
+        return  # other PyMuPDF naming: still translucent, just not multiplied
+    doc.xref_set_key(xref, f'{path}/BM' if path else 'BM', '/Multiply')
+
+
+def draw_highlight(page, pts, color, width, k):
+    """One translucent path of constant width that keeps the text below readable."""
+    pts = [(x * k, y * k) for x, y, _ in pts]
+    if len(pts) == 1:
+        pts = pts * 2
+    mids = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in zip(pts, pts[1:])]
+    sh = page.new_shape()
+    sh.draw_line(pts[0], mids[0])
+    for i in range(1, len(pts) - 1):
+        sh.draw_curve(mids[i-1], pts[i], mids[i])
+    sh.draw_line(mids[-1], pts[-1])
+    sh.finish(color=tuple(max(0.0, min(1.0, c)) for c in color[:3]), width=width * k,
+              lineCap=1, lineJoin=1, closePath=False, stroke_opacity=HIGHLIGHT_OPACITY)
+    sh.commit()
+    set_multiply(page, HIGHLIGHT_OPACITY)
+
+
 def draw_stroke(page, pts, color, width, k, opacity):
     pts = [(x * k, y * k, pr) for x, y, pr in pts]
     rgb = tuple(max(0.0, min(1.0, c)) for c in color[:3])
@@ -288,6 +334,11 @@ def convert(data, out_path):
             page = out.new_page(width=pw * DEFAULT_PAGE_SCALE, height=ph * DEFAULT_PAGE_SCALE)
         k = page.rect.width / pw
         for s in pg['strokes']:
+            if not s['points']:
+                continue
+            if s['highlighter']:
+                draw_highlight(page, s['points'], s['color'], s['width'] * WIDTH_SCALE, k)
+                continue
             opacity = s['color'][3] if len(s['color']) > 3 else 1.0
             draw_stroke(page, s['points'], s['color'], s['width'] * WIDTH_SCALE, k, opacity)
         for s in pg['shapes']:
