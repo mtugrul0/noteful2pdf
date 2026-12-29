@@ -222,7 +222,8 @@ def load_notebook(d):
     a, b = index[doc_key]
     docrec = parse_tlv(d, a, b)
     pages = []
-    for pg in docrec[2][0]:
+    # Records are stored in arbitrary order; tag 5 is a sort key (plain ASCII order).
+    for pg in sorted(docrec[2][0], key=lambda pg: pg.get(5, '')):
         info = pg.get(4, Rec())
         ann_key = pg.get(2, Rec()).get(0, '')
         strokes, shapes = [], []

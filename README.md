@@ -124,6 +124,8 @@ output was checked against the page thumbnail that Noteful stores inside the fil
 - Records are tag-length-value (TLV): `u16 tag, u16 type`. Bit `0x400` of the type marks an array,
   bit `0x800` a trailing 8-byte timestamp. Base types include bool, int64, float, double, string,
   binary and nested records.
+- Page records are stored in arbitrary order. Tag 5 of each record is a sort key (e.g. `+E8C92t`);
+  sorting by it in plain ASCII order gives the page order of the notebook.
 - Each page record holds the page size (Noteful units, e.g. `1091.42 × 1543.52` for A4), the PDF it
   shows and which page of that PDF.
 - Pen strokes are stored in a compact binary stream. A `f1 02` record sets the color (RGBA doubles), and each
